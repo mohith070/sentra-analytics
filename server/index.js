@@ -230,6 +230,52 @@ app.post('/api/ai/chat', async (request, response) => {
   response.json({ answer, mode: 'local' })
 })
 
+app.get('/api/news/search', async (request, response) => {
+  const query = typeof request.query.q === 'string' ? request.query.q.trim() : ''
+  if (!query) {
+    response.status(400).json({ error: 'A news search query is required.' })
+    return
+  }
+
+  const key = process.env.GNEWS_API_KEY?.trim()?.replace(/^pub_/i, '') || ''
+  if (!/^[a-f\d]{32}$/i.test(key)) {
+    response.status(503).json({ error: 'News API key format is invalid. Add a valid GNews key to GNEWS_API_KEY on the server.' })
+    return
+  }
+
+  try {
+    const url = new URL('https://gnews.io/api/v4/search')
+    url.searchParams.set('q', query.slice(0, 160))
+    url.searchParams.set('lang', 'en')
+    url.searchParams.set('max', '10')
+    url.searchParams.set('sortby', 'publishedAt')
+    url.searchParams.set('apikey', key)
+
+    const upstream = await fetch(url, { signal: AbortSignal.timeout(25_000) })
+    const contentType = upstream.headers.get('content-type') || ''
+    if (!contentType.includes('application/json')) {
+      response.status(502).json({ error: 'The news provider returned an invalid response. Check the GNews service and API key.' })
+      return
+    }
+
+    const data = await upstream.json()
+    if (!upstream.ok) {
+      const message = upstream.status === 401 || upstream.status === 403
+        ? 'GNews rejected this API key. Replace GNEWS_API_KEY with a valid key and restart the server.'
+        : upstream.status === 429
+          ? 'News search is temporarily rate-limited. Try again later or check the GNews plan.'
+          : 'News search could not be completed. Check the GNews provider plan and query.'
+      response.status(upstream.status).json({ error: message })
+      return
+    }
+
+    response.json(data)
+  } catch (error) {
+    console.error('News request failed:', error instanceof Error ? error.message : 'unknown error')
+    response.status(502).json({ error: 'Could not reach the news provider right now.' })
+  }
+})
+
 if (process.env.NODE_ENV === 'production' || process.argv.includes('--production')) {
   app.use(express.static(resolve(rootDir, 'dist')))
   app.get(/.*/, (_request, response) => response.sendFile(resolve(rootDir, 'dist/index.html')))

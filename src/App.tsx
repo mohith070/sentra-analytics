@@ -250,6 +250,21 @@ function formatRupeePrice(price: string, extractedPrice: number | null) {
   return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(rupees)
 }
 
+async function readJsonResponse<T>(response: Response): Promise<T & { error?: string }> {
+  const contentType = response.headers.get('content-type') || ''
+  const text = await response.text()
+  if (!contentType.includes('application/json')) {
+    throw new Error(text.trim().startsWith('<')
+      ? 'The server returned an HTML page instead of JSON. Restart the API server and verify /api/news/search is available.'
+      : 'The server returned a non-JSON response.')
+  }
+  try {
+    return JSON.parse(text) as T & { error?: string }
+  } catch {
+    throw new Error('The server returned invalid JSON.')
+  }
+}
+
 async function fetchYouTubeJson<T extends { error?: { message?: string } }>(
   resource: string,
   values: Record<string, string>,
@@ -601,7 +616,7 @@ function TopicSearchDashboard({ type }: { type: 'News' | 'Product' | 'Movies' | 
       if (isNews) {
         const params = new URLSearchParams({ q: term })
         const response = await fetch(`/api/news/search?${params}`)
-        const payload = await response.json() as GNewsResponse
+        const payload = await readJsonResponse<GNewsResponse>(response)
         if (!response.ok) throw new Error(payload.error || 'News search could not be completed. Check the API connection and try again.')
         setArticles(payload.articles ?? [])
       } else if (isProduct) {
@@ -718,7 +733,7 @@ function AIInsightsDashboard() {
     event.preventDefault(); const term = topic.trim(); if (!term) return
     setLoading(true); setError('')
     try {
-      const [youtubeResult, newsResult] = await Promise.allSettled([fetchYouTubeJson<YouTubeSearchResponse>('search', { part: 'snippet', type: 'video', order: 'viewCount', maxResults: '8', q: term }), fetch(`/api/news/search?${new URLSearchParams({ q: term })}`).then(async (response) => { const payload = await response.json() as GNewsResponse; if (!response.ok) throw new Error(payload.error || 'News search failed.'); return payload.articles ?? [] })])
+      const [youtubeResult, newsResult] = await Promise.allSettled([fetchYouTubeJson<YouTubeSearchResponse>('search', { part: 'snippet', type: 'video', order: 'viewCount', maxResults: '8', q: term }), fetch(`/api/news/search?${new URLSearchParams({ q: term })}`).then(async (response) => { const payload = await readJsonResponse<GNewsResponse>(response); if (!response.ok) throw new Error(payload.error || 'News search failed.'); return payload.articles ?? [] })])
       const videos = youtubeResult.status === 'fulfilled' ? (youtubeResult.value.items ?? []).slice(0, 8).map((item) => `${item.snippet.title} — ${item.snippet.channelTitle}`) : []
       const articles = newsResult.status === 'fulfilled' ? newsResult.value.slice(0, 10).map((article) => `${article.title} — ${article.source.name}`) : []
       setContext(JSON.stringify({ topic: term, youtubeVideos: videos, newsArticles: articles }, null, 2))
@@ -781,7 +796,7 @@ function LiveOverviewDashboard() {
     const [youtubeResult, newsResult] = await Promise.allSettled([
       fetchYouTubeJson<YouTubeSearchResponse>('search', { part: 'snippet', type: 'video', order: 'viewCount', maxResults: '12', q: term.trim() }),
       fetch(`/api/news/search?${new URLSearchParams({ q: term.trim() })}`).then(async (response) => {
-        const payload = await response.json() as GNewsResponse
+        const payload = await readJsonResponse<GNewsResponse>(response)
         if (!response.ok) throw new Error(payload.error || payload.errors?.join(' ') || 'News search failed.')
         return payload.articles ?? []
       }),
